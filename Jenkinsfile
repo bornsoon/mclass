@@ -16,33 +16,55 @@ pipeline {
 
         REMOTE_DIR = "/home/ec2-user/deploy"  // Spring 서버 배포 경로
         SSH_CREDENTIALS_ID = "faa112fa-9383-407d-9493-e0ce61091b43"
+        SECRET_FILE_ID="b6052f62-960a-425a-9486-9e35f96e6e71"
     }
 
-    stages {
+      stages {
         stage('Git Checkout') {
             steps {
-                // Jenkins가 연결된 Git 저장소에서 최신 코드 체크 아웃
+                // Jenkins가 연결된 Git 저장소에서 최신 코드 체크아웃
                 checkout scm
             }
         }
 
         stage('Maven Build') {
             steps {
+                // 테스트는 건너뛰고 Maven 빌드
                 sh 'mvn clean package -DskipTests'
             }
         }
 
         stage('Prepare Jar') {
             steps {
+                // 빌드 결과물을 app.jar라는 고정 이름으로 복사
                 sh 'cp target/demo-0.0.1-SNAPSHOT.jar ${JAR_FILE_NAME}'
+            }
+        }
+
+        stage('Inject Spring Config (Secret File)') {
+            steps {
+                withCredentials([
+                    file(
+                        credentialsId: env.SECRET_FILE_ID,
+                        variable: 'SPRING_CONFIG_FILE'
+                    )
+                ]) {
+                    sh """
+                        echo "[INFO] Using secret file: \$SPRING_CONFIG_FILE"
+                        install -m 600 \$SPRING_CONFIG_FILE ./application-prod.properties
+                    """
+                }
             }
         }
 
         stage('Copy to Remote Server') {
             steps {
+                // SSH 키를 메모리에 올린 상태로 원격 명령 실행
                 sshagent (credentials: [env.SSH_CREDENTIALS_ID]) {
-                    sh "ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null ${REMOTE_USER}@${REMOTE_HOST} \"mkdir -p ${REMOTE_DIR}\""
-                    sh "scp -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null ${JAR_FILE_NAME} Dockerfile ${REMOTE_USER}@${REMOTE_HOST}:${REMOTE_DIR}/"
+                    // 배포 디렉토리 생성 (없으면)
+                    sh "ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null ${REMOTE_USER}@${REMOTE_HOST} \"mkdir -p ${REMOTE_DIR} && rm -f ${REMOTE_DIR}/application-prod.properties\""
+                    // JAR, 설정 파일, Dockerfile을 원격 서버로 복사
+                    sh "scp -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null ${JAR_FILE_NAME} application-prod.properties Dockerfile ${REMOTE_USER}@${REMOTE_HOST}:${REMOTE_DIR}/"
                 }
             }
         }
@@ -57,7 +79,7 @@ ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null ${REMOTE_USER}@$
     docker build -t ${DOCKER_IMAGE} .
     docker run -d --name ${CONTAINER_NAME} -p ${PORT}:${PORT} ${DOCKER_IMAGE}
 ENDSSH
-                    """
+"""
                 }
             }
         }
